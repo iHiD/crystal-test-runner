@@ -22,3 +22,8 @@ mkdir -p "${solution_dir}"
 cp -r warm-up/. "${solution_dir}/"
 bin/run.sh warm-up "${solution_dir}/" "${solution_dir}/" > /dev/null
 rm -rf "${solution_dir}" /tmp/output.json
+
+# bin/build-program.sh starts each new program with a copy of this program's
+# object files.
+bin/build-program.sh /opt/test-runner/program-warm-up
+rm program-warm-up/program
