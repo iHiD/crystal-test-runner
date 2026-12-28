@@ -8,3 +8,4 @@ results.json
 capture
 outdir
 modified_test_spec.cr
+bin/instrument
