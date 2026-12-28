@@ -6,3 +6,5 @@ echo "Building test_runner"
 crystal build src/test_runner.cr --release -o bin/test_runner
 echo "Building setup test file helper"
 crystal build helpers/setup_test_file.cr --release -o bin/setup_test_file
+echo "Building the instrumenter for traced programs"
+crystal build program/instrument.cr -o bin/instrument

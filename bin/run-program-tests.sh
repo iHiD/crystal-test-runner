@@ -30,6 +30,7 @@ run_program() {
     rm -f "${work_dir}/calls" "${work_dir}/replies"
     mkfifo "${work_dir}/calls" "${work_dir}/replies"
     : > "${work_dir}/received"
+    : > "${work_dir}/raw"
 
     INTEROP_CALLS="${work_dir}/calls" INTEROP_REPLIES="${work_dir}/replies" \
         bin/run-program.sh "${work_dir}/program" > "${work_dir}/output" 2> "${work_dir}/error-output" &
@@ -39,7 +40,14 @@ run_program() {
     (
         exec 3< "${work_dir}/calls" 4> "${work_dir}/replies"
         moves=0
-        while IFS="$(printf '\t')" read -r name line <&3; do
+        tab=$'\t'
+        while IFS= read -r raw <&3; do
+            echo "${raw}" >> "${work_dir}/raw"
+            name=${raw%%"${tab}"*}
+            line=${raw#"${name}"}
+            line=${line#"${tab}"}
+            # @launched keeps all its features, and other lines only their line.
+            [ "${name}" = @launched ] || line=${line%%"${tab}"*}
             echo "${name}:${line}" >> "${work_dir}/received"
             case "${name}" in @*) continue ;; esac
             case "${name}" in
@@ -72,7 +80,8 @@ check() {
     fi
 }
 
-expected_calls="$(printf '@launched:tests.results_per_test\ttests.task_ids\tprograms.stdout') program_started:0 can_move:4 move:5 can_move:4 move:5 can_move:4 turn_left:11 "
+launched="$(printf '@launched:tests.results_per_test\ttests.task_ids\tprograms.stdout\tprograms.executed_lines')"
+expected_calls="${launched} program_started:0 @line_started:9 @line_started:10 @line_started:4 can_move:4 @line_started:5 move:5 can_move:4 @line_started:5 move:5 can_move:4 @line_started:11 turn_left:11 "
 
 echo "maze: one build, then three runs of it"
 build_program program-tests/maze
@@ -82,7 +91,7 @@ check "maze: build output" "$(cat "${work_dir}/build-output")" ""
 rm "${work_dir}"/program/*.cr
 
 run_program 'ok'
-check "maze, ok: calls" "${received}" "${expected_calls}"
+check "maze, ok: calls" "${received}" "${expected_calls}@line_started:12 "
 check "maze, ok: output" "${output}" "Starting Finished "
 check "maze, ok: exit code" "${program_exit_code}" 0
 
@@ -95,6 +104,21 @@ run_program 'error\tYou walked into a wall'
 check "maze, error: calls" "${received}" "${expected_calls}"
 check "maze, error: output" "${output}" "Starting "
 check "maze, error: exit code" "${program_exit_code}" 1
+
+echo "variables: the traced program reports the values that lines set"
+build_program program-tests/variables
+check "variables: build exit code" "${build_exit_code}" 0
+run_program 'ok'
+check "variables: calls" "${received}" "${launched} program_started:0 @line_started:12 @line_started:4 @variable_changed:4 @line_started:5 can_move:5 @line_started:6 move:6 @line_started:7 @variable_changed:7 can_move:5 @line_started:6 move:6 @line_started:7 @variable_changed:7 can_move:5 @line_started:9 @variable_changed:12 @line_started:13 @variable_changed:13 @line_started:14 @variable_changed:14 @line_started:15 turn_left:15 "
+check "variables: walked" "$(grep "walked" "${work_dir}/raw")" "$(printf '@variable_changed\t12\twalked\t2')"
+check "variables: turns" "$(grep "turns" "${work_dir}/raw" | tail -1)" "$(printf '@variable_changed\t14\tturns\t["left"]')"
+
+echo "many-lines: the tracer stops after 10,000 lines"
+build_program program-tests/many-lines
+run_program 'ok'
+check "many-lines: lines" "$(grep -c '^@line_started' "${work_dir}/raw")" 10000
+check "many-lines: stopped" "$(grep '^@lines_stopped' "${work_dir}/raw")" "$(printf '@lines_stopped\t5')"
+check "many-lines: last call" "$(tail -1 "${work_dir}/received")" "turn_left:7"
 
 echo "does-not-compile: the build fails and names the line"
 build_program program-tests/does-not-compile
