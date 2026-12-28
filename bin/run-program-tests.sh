@@ -19,7 +19,7 @@ work_dir=$(mktemp -d)
 build_program() {
     rm -rf "${work_dir}/program"
     cp -r "$1" "${work_dir}/program"
-    bin/build-program.sh "${work_dir}/program" > "${work_dir}/build-output" 2>&1
+    INTEROP_CALLS="${work_dir}/build-events" bin/build-program.sh "${work_dir}/program" > "${work_dir}/build-output" 2>&1
     build_exit_code=$?
 }
 
@@ -30,6 +30,7 @@ run_program() {
     rm -f "${work_dir}/calls" "${work_dir}/replies"
     mkfifo "${work_dir}/calls" "${work_dir}/replies"
     : > "${work_dir}/received"
+    : > "${work_dir}/raw"
 
     INTEROP_CALLS="${work_dir}/calls" INTEROP_REPLIES="${work_dir}/replies" \
         bin/run-program.sh "${work_dir}/program" > "${work_dir}/output" 2> "${work_dir}/error-output" &
@@ -39,7 +40,14 @@ run_program() {
     (
         exec 3< "${work_dir}/calls" 4> "${work_dir}/replies"
         moves=0
-        while IFS="$(printf '\t')" read -r name line <&3; do
+        tab=$'\t'
+        while IFS= read -r raw <&3; do
+            echo "${raw}" >> "${work_dir}/raw"
+            name=${raw%%"${tab}"*}
+            line=${raw#"${name}"}
+            line=${line#"${tab}"}
+            # @launched keeps all its features, and other lines only their line.
+            [ "${name}" = @launched ] || line=${line%%"${tab}"*}
             echo "${name}:${line}" >> "${work_dir}/received"
             case "${name}" in @*) continue ;; esac
             case "${name}" in
@@ -59,6 +67,12 @@ run_program() {
 
     wait "${program}"
     program_exit_code=$?
+    # The caller reads until the program's end of the pipe closes. A program
+    # that never opened the pipes leaves the caller waiting, so it is stopped.
+    for _ in $(seq 20); do
+        kill -0 "${caller}" 2> /dev/null || break
+        sleep 0.1
+    done
     kill "${caller}" 2> /dev/null
     wait "${caller}" 2> /dev/null
     received=$(tr '\n' ' ' < "${work_dir}/received")
@@ -72,7 +86,8 @@ check() {
     fi
 }
 
-expected_calls="$(printf '@launched:tests.results_per_test\ttests.task_ids\tprograms.stdout') program_started:0 can_move:4 move:5 can_move:4 move:5 can_move:4 turn_left:11 "
+launched="$(printf '@launched:tests.results_per_test\ttests.task_ids\tprograms.stdout\tprograms.structured_errors')"
+expected_calls="${launched} program_started:0 can_move:4 move:5 can_move:4 move:5 can_move:4 turn_left:11 "
 
 echo "maze: one build, then three runs of it"
 build_program program-tests/maze
@@ -105,10 +120,21 @@ if ! grep -q '^In main.cr:5:' "${work_dir}/build-output"; then
     exit_code=1
 fi
 
+expected="$(printf '@error_raised\tcompile\t5\t\tundefined local variable or method \x27mvoe\x27 for top-level\tfile\tmain.cr\tstart_column\t1\tend_line\t5\tend_column\t5\traw\t')"
+check "does-not-compile: error event" "$(sed -n 2p "${work_dir}/build-events" | cut -c 1-${#expected})" "${expected}"
+
 echo "does-not-compile: a run of a program that was never built"
 run_program 'ok'
 check "does-not-compile: run exit code" "${program_exit_code}" 1
 check "does-not-compile: calls" "${received}" ""
+
+echo "runtime-error: the program sends the exception and its frames"
+build_program program-tests/runtime-error
+run_program 'ok'
+check "runtime-error: calls" "$(cut -f 1 "${work_dir}/raw" | tr '\n' ' ')" "@launched program_started move @error_raised @error_frame_added @error_frame_added "
+check "runtime-error: error" "$(grep '^@error_raised' "${work_dir}/raw")" "$(printf '@error_raised\truntime\t5\tIndexError\tIndex out of bounds\tfile\tmain.cr\tstart_column\t3')"
+check "runtime-error: frames" "$(grep '^@error_frame_added' "${work_dir}/raw" | tr '\n' ' ')" "$(printf '@error_frame_added\t5\tmain.cr\tpick @error_frame_added\t9\tmain.cr\t ')"
+check "runtime-error: exit code" "${program_exit_code}" 1
 
 if [ ${exit_code} -eq 0 ]; then
     echo "run-program tests passed"
