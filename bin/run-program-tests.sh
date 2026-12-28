@@ -30,6 +30,7 @@ run_program() {
     rm -f "${work_dir}/calls" "${work_dir}/replies"
     mkfifo "${work_dir}/calls" "${work_dir}/replies"
     : > "${work_dir}/received"
+    : > "${work_dir}/raw"
 
     INTEROP_CALLS="${work_dir}/calls" INTEROP_REPLIES="${work_dir}/replies" \
         bin/run-program.sh "${work_dir}/program" > "${work_dir}/output" 2> "${work_dir}/error-output" &
@@ -39,7 +40,14 @@ run_program() {
     (
         exec 3< "${work_dir}/calls" 4> "${work_dir}/replies"
         moves=0
-        while IFS="$(printf '\t')" read -r name line <&3; do
+        tab=$'\t'
+        while IFS= read -r raw <&3; do
+            echo "${raw}" >> "${work_dir}/raw"
+            name=${raw%%"${tab}"*}
+            line=${raw#"${name}"}
+            line=${line#"${tab}"}
+            # @launched keeps all its features, and other lines only their line.
+            [ "${name}" = @launched ] || line=${line%%"${tab}"*}
             echo "${name}:${line}" >> "${work_dir}/received"
             case "${name}" in @*) continue ;; esac
             case "${name}" in
@@ -59,6 +67,12 @@ run_program() {
 
     wait "${program}"
     program_exit_code=$?
+    # The caller reads until the program's end of the pipe closes. A program
+    # that never opened the pipes leaves the caller waiting, so it is stopped.
+    for _ in $(seq 20); do
+        kill -0 "${caller}" 2> /dev/null || break
+        sleep 0.1
+    done
     kill "${caller}" 2> /dev/null
     wait "${caller}" 2> /dev/null
     received=$(tr '\n' ' ' < "${work_dir}/received")
@@ -72,7 +86,8 @@ check() {
     fi
 }
 
-expected_calls="$(printf '@launched:tests.results_per_test\ttests.task_ids\tprograms.stdout') program_started:0 can_move:4 move:5 can_move:4 move:5 can_move:4 turn_left:11 "
+launched="$(printf '@launched:tests.results_per_test\ttests.task_ids\tprograms.stdout\tprograms.stdout_per_line')"
+expected_calls="${launched} program_started:0 @stdout_written:9 can_move:4 move:5 can_move:4 move:5 can_move:4 turn_left:11 "
 
 echo "maze: one build, then three runs of it"
 build_program program-tests/maze
@@ -82,7 +97,8 @@ check "maze: build output" "$(cat "${work_dir}/build-output")" ""
 rm "${work_dir}"/program/*.cr
 
 run_program 'ok'
-check "maze, ok: calls" "${received}" "${expected_calls}"
+check "maze, ok: calls" "${received}" "${expected_calls}@stdout_written:12 "
+check "maze, ok: prints" "$(grep '^@stdout_written' "${work_dir}/raw" | tr '\n' ' ')" "$(printf '@stdout_written\t9\tStarting\\n @stdout_written\t12\tFinished\\n ')"
 check "maze, ok: output" "${output}" "Starting Finished "
 check "maze, ok: exit code" "${program_exit_code}" 0
 

@@ -8,7 +8,8 @@
 
 # Output:
 # The compiler's output, error output and exit code.
-# The built program is left in the folder as `program`.
+# The built program is left in the folder as `program`. Its prints also send
+# @stdout_written on the calls pipe (see program/lib/worlds/stdout.cr).
 
 # Example:
 # ./bin/build-program.sh path/to/program/folder/
@@ -19,8 +20,10 @@ if [ -z "$1" ]; then
 fi
 
 if [ -n "${INTEROP_CALLS:-}" ]; then
-    printf '@launched\ttests.results_per_test\ttests.task_ids\tprograms.stdout\n' > "${INTEROP_CALLS}"
+    printf '@launched\ttests.results_per_test\ttests.task_ids\tprograms.stdout\tprograms.stdout_per_line\n' > "${INTEROP_CALLS}"
 fi
+
+runner_dir=$(dirname "$(dirname "$(realpath "${BASH_SOURCE[0]}")")")
 
 cd "$1" || exit 1
 
@@ -37,4 +40,8 @@ if [ -d "${warm_dir}" ] && [ ! -d "${program_dir}" ]; then
     cp -r "${warm_dir}" "${program_dir}" 2> /dev/null
 fi
 
-exec crystal build main.cr -o program --no-color
+# The compiler reads program/lib/worlds_prelude.cr in place of the standard
+# prelude, so the runner's own files are part of the program.
+export CRYSTAL_PATH="${runner_dir}/program/lib:$(crystal env CRYSTAL_PATH)"
+
+exec crystal build main.cr -o program --no-color --prelude worlds_prelude
