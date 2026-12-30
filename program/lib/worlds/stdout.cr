@@ -6,6 +6,13 @@
 #
 # The standard library calls these too, so a call from any other file than
 # main.cr prints as the standard library's method would.
+#
+# The macros pass their arguments on to methods and use no fresh variables
+# (`%name`). Each fresh variable takes the next number from a counter that
+# the compiler also uses for the standard library's code, so a program with
+# more prints would rename variables all through the standard library. Then
+# none of the object files that bin/warm-up.sh saved would match, and every
+# build would take about 0.6 s longer.
 module Worlds::Stdout
   @@pipe : IO? = nil
 
@@ -14,6 +21,18 @@ module Worlds::Stdout
     path = ENV["INTEROP_CALLS"]? || return
     pipe = @@pipe ||= File.open(path, "w").tap(&.sync = true)
     pipe.print "@stdout_written\t#{line}\t#{escape(text)}\n"
+  end
+
+  def self.puts(line : Int32, *objects) : Nil
+    write(line, String.build { |io| io.puts(*objects) })
+  end
+
+  def self.print(line : Int32, *objects) : Nil
+    write(line, String.build { |io| io.print(*objects) })
+  end
+
+  def self.printf(line : Int32, format_string, *args) : Nil
+    write(line, String.build { |io| io.printf(format_string, *args) })
   end
 
   # Prints values as p (or pp, if pretty) does, and gives back what it gives back.
@@ -41,7 +60,7 @@ end
 
 macro puts(*objects, __line line = __LINE__, __file file = __FILE__)
   {% if file == "main.cr" || (file.ends_with?("/main.cr") && !file.includes?("/src/crystal/")) %}
-    ::Worlds::Stdout.write({{line}}, String.build { |%io| %io.puts({{objects.splat}}) })
+    ::Worlds::Stdout.puts({{line}}{% for object in objects %}, {{object}}{% end %})
   {% else %}
     STDOUT.puts({{objects.splat}})
   {% end %}
@@ -49,7 +68,7 @@ end
 
 macro print(*objects, __line line = __LINE__, __file file = __FILE__)
   {% if file == "main.cr" || (file.ends_with?("/main.cr") && !file.includes?("/src/crystal/")) %}
-    ::Worlds::Stdout.write({{line}}, String.build { |%io| %io.print({{objects.splat}}) })
+    ::Worlds::Stdout.print({{line}}{% for object in objects %}, {{object}}{% end %})
   {% else %}
     STDOUT.print({{objects.splat}})
   {% end %}
@@ -57,7 +76,7 @@ end
 
 macro printf(format_string, *args, __line line = __LINE__, __file file = __FILE__)
   {% if file == "main.cr" || (file.ends_with?("/main.cr") && !file.includes?("/src/crystal/")) %}
-    ::Worlds::Stdout.write({{line}}, String.build { |%io| %io.printf({{format_string}}, {{args.splat}}) })
+    ::Worlds::Stdout.printf({{line}}, {{format_string}}{% for arg in args %}, {{arg}}{% end %})
   {% else %}
     STDOUT.printf({{format_string}}, {{args.splat}})
   {% end %}

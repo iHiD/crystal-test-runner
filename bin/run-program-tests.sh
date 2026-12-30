@@ -112,6 +112,24 @@ check "maze, error: calls" "${received}" "${expected_calls}"
 check "maze, error: output" "${output}" "Starting "
 check "maze, error: exit code" "${program_exit_code}" 1
 
+echo "prints: each kind of print sends its line and text"
+build_program program-tests/prints
+check "prints: build exit code" "${build_exit_code}" 0
+check "prints: build output" "$(cat "${work_dir}/build-output")" ""
+run_program 'ok'
+check "prints: prints" "$(grep '^@stdout_written' "${work_dir}/raw" | tr '\n' ' ')" "$(printf '@stdout_written\t3\t\\n @stdout_written\t4\ta\\n1\\n @stdout_written\t5\tb2\\n @stdout_written\t6\t3-c\\n @stdout_written\t7\t4\\n ')"
+check "prints: output" "${output}" " a 1 b2 3-c 4 "
+check "prints: exit code" "${program_exit_code}" 0
+
+echo "print-error: an error in a print's arguments names its line"
+build_program program-tests/print-error
+check "print-error: build exit code" "${build_exit_code}" 1
+if ! grep -q "^In main.cr:4:" "${work_dir}/build-output" || ! grep -q "missing_total" "${work_dir}/build-output"; then
+    echo "print-error: the build's output doesn't name line 4 and missing_total"
+    cat "${work_dir}/build-output"
+    exit_code=1
+fi
+
 echo "does-not-compile: the build fails and names the line"
 build_program program-tests/does-not-compile
 check "does-not-compile: build exit code" "${build_exit_code}" 1
