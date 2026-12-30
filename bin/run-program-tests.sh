@@ -19,7 +19,7 @@ work_dir=$(mktemp -d)
 build_program() {
     rm -rf "${work_dir}/program"
     cp -r "$1" "${work_dir}/program"
-    bin/build-program.sh "${work_dir}/program" > "${work_dir}/build-output" 2>&1
+    INTEROP_CALLS="${work_dir}/build-events" bin/build-program.sh "${work_dir}/program" > "${work_dir}/build-output" 2>&1
     build_exit_code=$?
 }
 
@@ -67,6 +67,12 @@ run_program() {
 
     wait "${program}"
     program_exit_code=$?
+    # The caller reads until the program's end of the pipe closes. A program
+    # that never opened the pipes leaves the caller waiting, so it is stopped.
+    for _ in $(seq 20); do
+        kill -0 "${caller}" 2> /dev/null || break
+        sleep 0.1
+    done
     kill "${caller}" 2> /dev/null
     wait "${caller}" 2> /dev/null
     received=$(tr '\n' ' ' < "${work_dir}/received")
@@ -80,8 +86,8 @@ check() {
     fi
 }
 
-launched="$(printf '@launched:tests.results_per_test\ttests.task_ids\tprograms.stdout\tprograms.executed_lines')"
-expected_calls="${launched} program_started:0 @line_started:9 @line_started:10 @line_started:4 can_move:4 @line_started:5 move:5 can_move:4 @line_started:5 move:5 can_move:4 @line_started:11 turn_left:11 "
+launched="$(printf '@launched:tests.results_per_test\ttests.task_ids\tprograms.stdout\tprograms.executed_lines\tprograms.structured_errors\tprograms.stdout_per_line')"
+expected_calls="${launched} program_started:0 @line_started:9 @stdout_written:9 @line_started:10 @line_started:4 can_move:4 @line_started:5 move:5 can_move:4 @line_started:5 move:5 can_move:4 @line_started:11 turn_left:11 "
 
 echo "maze: one build, then three runs of it"
 build_program program-tests/maze
@@ -91,7 +97,8 @@ check "maze: build output" "$(cat "${work_dir}/build-output")" ""
 rm "${work_dir}"/program/*.cr
 
 run_program 'ok'
-check "maze, ok: calls" "${received}" "${expected_calls}@line_started:12 "
+check "maze, ok: calls" "${received}" "${expected_calls}@line_started:12 @stdout_written:12 "
+check "maze, ok: prints" "$(grep '^@stdout_written' "${work_dir}/raw" | tr '\n' ' ')" "$(printf '@stdout_written\t9\tStarting\\n @stdout_written\t12\tFinished\\n ')"
 check "maze, ok: output" "${output}" "Starting Finished "
 check "maze, ok: exit code" "${program_exit_code}" 0
 
@@ -120,6 +127,24 @@ check "many-lines: lines" "$(grep -c '^@line_started' "${work_dir}/raw")" 10000
 check "many-lines: stopped" "$(grep '^@lines_stopped' "${work_dir}/raw")" "$(printf '@lines_stopped\t5')"
 check "many-lines: last call" "$(tail -1 "${work_dir}/received")" "turn_left:7"
 
+echo "prints: each kind of print sends its line and text"
+build_program program-tests/prints
+check "prints: build exit code" "${build_exit_code}" 0
+check "prints: build output" "$(cat "${work_dir}/build-output")" ""
+run_program 'ok'
+check "prints: prints" "$(grep '^@stdout_written' "${work_dir}/raw" | tr '\n' ' ')" "$(printf '@stdout_written\t3\t\\n @stdout_written\t4\ta\\n1\\n @stdout_written\t5\tb2\\n @stdout_written\t6\t3-c\\n @stdout_written\t7\t4\\n ')"
+check "prints: output" "${output}" " a 1 b2 3-c 4 "
+check "prints: exit code" "${program_exit_code}" 0
+
+echo "print-error: an error in a print's arguments names its line"
+build_program program-tests/print-error
+check "print-error: build exit code" "${build_exit_code}" 1
+if ! grep -q "^In main.cr:4:" "${work_dir}/build-output" || ! grep -q "missing_total" "${work_dir}/build-output"; then
+    echo "print-error: the build's output doesn't name line 4 and missing_total"
+    cat "${work_dir}/build-output"
+    exit_code=1
+fi
+
 echo "does-not-compile: the build fails and names the line"
 build_program program-tests/does-not-compile
 check "does-not-compile: build exit code" "${build_exit_code}" 1
@@ -129,10 +154,21 @@ if ! grep -q '^In main.cr:5:' "${work_dir}/build-output"; then
     exit_code=1
 fi
 
+expected="$(printf '@error_raised\tcompile\t5\t\tundefined local variable or method \x27mvoe\x27 for top-level\tfile\tmain.cr\tstart_column\t1\tend_line\t5\tend_column\t5\traw\t')"
+check "does-not-compile: error event" "$(sed -n 2p "${work_dir}/build-events" | cut -c 1-${#expected})" "${expected}"
+
 echo "does-not-compile: a run of a program that was never built"
 run_program 'ok'
 check "does-not-compile: run exit code" "${program_exit_code}" 1
 check "does-not-compile: calls" "${received}" ""
+
+echo "runtime-error: the program sends the exception and its frames"
+build_program program-tests/runtime-error
+run_program 'ok'
+check "runtime-error: calls" "$(cut -f 1 "${work_dir}/raw" | grep -v -e '^@line_started' -e '^@variable_changed' | tr '\n' ' ')" "@launched program_started move @error_raised @error_frame_added @error_frame_added "
+check "runtime-error: error" "$(grep '^@error_raised' "${work_dir}/raw")" "$(printf '@error_raised\truntime\t5\tIndexError\tIndex out of bounds\tfile\tmain.cr\tstart_column\t3')"
+check "runtime-error: frames" "$(grep '^@error_frame_added' "${work_dir}/raw" | tr '\n' ' ')" "$(printf '@error_frame_added\t5\tmain.cr\tpick @error_frame_added\t9\tmain.cr\t ')"
+check "runtime-error: exit code" "${program_exit_code}" 1
 
 if [ ${exit_code} -eq 0 ]; then
     echo "run-program tests passed"
